@@ -6,6 +6,8 @@ import { movieService, recommendationService } from '../services/movieService';
 import { useHistory } from '../hooks/useHistory';
 import CinemaLoader from '../components/CinemaLoader';
 import { useContentType } from '../context/ContentTypeContext';
+import { useAuth } from '../context/AuthContext';
+import PreferenceQuiz from '../components/PreferenceQuiz';
 
 const AllIcon = () => (
   <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
@@ -177,22 +179,48 @@ function SeeAllPage({ category, label, type, onBack, onMovieClick }) {
   const [offset, setOffset]   = useState(0);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(false);
-  const LIMIT = 40;
+  const loaderRef             = useRef(null);
+  const LIMIT = 42;
 
   const loadMore = useCallback(async (currentOffset) => {
+    if (loading) return;
     setLoading(true);
     try {
-      const res = await movieService.getByCategory(category, LIMIT, currentOffset, type);
-      const data = res.data || [];
+      let data = [];
+      if (category === 'recommended') {
+        if (currentOffset === 0) {
+          const res = await recommendationService.get();
+          data = res.data?.movies || [];
+        } else {
+          const res = await movieService.getByCategory('top_rated', LIMIT, currentOffset - 42, type);
+          data = res.data || [];
+        }
+        setHasMore(data.length >= LIMIT || currentOffset === 0);
+        setOffset(currentOffset + data.length);
+      } else {
+        const res = await movieService.getByCategory(category, LIMIT, currentOffset, type);
+        data = res.data || [];
+        setHasMore(data.length === LIMIT);
+        setOffset(currentOffset + data.length);
+      }
       setMovies(prev => currentOffset === 0 ? data : [...prev, ...data]);
-      setHasMore(data.length === LIMIT);
-      setOffset(currentOffset + data.length);
     } finally {
       setLoading(false);
     }
-  }, [category, type]);
+  }, [category, type, loading]);
 
-  useEffect(() => { loadMore(0); }, [loadMore]);
+  useEffect(() => { loadMore(0); }, []);
+
+  // Infinite scroll via IntersectionObserver
+  useEffect(() => {
+    if (!loaderRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => { if (entries[0].isIntersecting && hasMore && !loading) loadMore(offset); },
+      { threshold: 0.1 }
+    );
+    observer.observe(loaderRef.current);
+    return () => observer.disconnect();
+  }, [hasMore, loading, offset, loadMore]);
 
   return (
     <div className="pt-24 px-4 sm:px-8 min-h-screen animate-fadeIn">
@@ -202,9 +230,7 @@ function SeeAllPage({ category, label, type, onBack, onMovieClick }) {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
         </button>
-        <h2 className="text-white text-xl font-bold">
-          {label}
-        </h2>
+        <h2 className="text-white text-xl font-bold">{label}</h2>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
         {movies.map((movie, i) => (
@@ -213,18 +239,10 @@ function SeeAllPage({ category, label, type, onBack, onMovieClick }) {
           </div>
         ))}
       </div>
-      {loading && (
-        <div className="flex justify-center py-8">
-          <div className="w-8 h-8 border-2 border-netflix-red border-t-transparent rounded-full animate-spin" />
-        </div>
-      )}
-      {!loading && hasMore && (
-        <div className="flex justify-center py-8">
-          <button onClick={() => loadMore(offset)} className="bg-netflix-red text-white font-semibold px-8 py-3 rounded-full hover:bg-red-700 transition-colors">
-            Load More
-          </button>
-        </div>
-      )}
+      {/* Infinite scroll trigger */}
+      <div ref={loaderRef} className="flex justify-center py-8">
+        {loading && <div className="w-8 h-8 border-2 border-netflix-red border-t-transparent rounded-full animate-spin" />}
+      </div>
     </div>
   );
 }
@@ -232,14 +250,18 @@ function SeeAllPage({ category, label, type, onBack, onMovieClick }) {
 
 export default function Home() {
   const { contentType, changeContentType } = useContentType();
+  const { user, updateUser }              = useAuth();
   const [rows, setRows]               = useState({});
   const [loadingTabs, setLoadingTabs] = useState(new Set());
   const [recommendations, setRecs]    = useState([]);
   const [heroMovies, setHeroMovies]   = useState([]);
   const [searchResults, setSearch]    = useState(null);
   const [loading, setLoading]         = useState(true);
+  const [loaderExiting, setLoaderExiting] = useState(false);
+  const [showLoader, setShowLoader]   = useState(true);
   const [activeTab, setActiveTab]     = useState('all');
   const [seeAll, setSeeAll]           = useState(null);
+  const [showQuiz, setShowQuiz]       = useState(false);
   const [searchParams]                = useSearchParams();
   const { logWatch }                  = useHistory();
   const navigate                      = useNavigate();
@@ -280,7 +302,42 @@ export default function Home() {
     setRecs([]);
     setSeeAll(null);
     setLoading(true);
+    setLoaderExiting(false);
+    setShowLoader(true);
   }, [contentType]);
+
+  // Show quiz if user has no preferences yet
+  useEffect(() => {
+    if (user && (!user.preferred_genres || user.preferred_genres.length === 0)) {
+      setShowQuiz(true);
+    }
+  }, [user]);
+
+  const handleQuizDone = useCallback((genres) => {
+    setShowQuiz(false);
+    updateUser({ preferred_genres: genres });
+    setRecs([]);
+    recommendationService.get()
+      .then(res => {
+        const movies = res.data?.movies || res.data || [];
+        setRecs(Array.isArray(movies) ? movies : []);
+      })
+      .catch(() => {
+        // ML service down — fetch genre-based from regular movie endpoint
+        const genrePromises = genres.slice(0, 3).map(g =>
+          movieService.getByCategory(g.toLowerCase(), 15, 0, contentType).catch(() => ({ data: [] }))
+        );
+        Promise.all(genrePromises).then(results => {
+          const seen = new Set();
+          const merged = results.flatMap(r => r.data || []).filter(m => {
+            if (seen.has(m.id)) return false;
+            seen.add(m.id);
+            return true;
+          });
+          setRecs(merged.slice(0, 40));
+        });
+      });
+  }, [updateUser, contentType]);
 
   // Initial load
   useEffect(() => {
@@ -294,23 +351,33 @@ export default function Home() {
     const initCat = contentType === 'movie' ? 'trending' : 'tv_popular';
     setSearch(null);
     setLoading(true);
+    const minDelay = new Promise(resolve => setTimeout(resolve, 1000));
     Promise.all([
       recommendationService.get().catch(() => ({ data: { movies: [] } })),
       movieService.getByCategory(initCat, 20, 0, contentType).catch(() => ({ data: [] })),
+      minDelay,
     ]).then(([recRes, firstRes]) => {
-      const recs = recRes.data.movies || [];
+      const recs = recRes.data?.movies || recRes.data || [];
       const first = firstRes.data || [];
-      setRecs(recs);
+      setRecs(Array.isArray(recs) ? recs : []);
       setRows({ [initCat]: first });
       setHeroMovies((first.length ? first : recs).slice(0, 5));
-    }).finally(() => setLoading(false));
+    }).finally(() => {
+      setLoading(false);
+      setLoaderExiting(true);
+      setTimeout(() => setShowLoader(false), 500);
+    });
   }, [searchQuery, contentType]);
 
-  // Lazy-fetch on tab change
+  // Lazy-fetch on tab change, or fetch all remaining when on 'all' tab
   useEffect(() => {
-    if (activeTab === 'all') return;
-    fetchCategory(activeTab, contentType);
-  }, [activeTab, contentType, fetchCategory]);
+    if (loading) return;
+    if (activeTab === 'all') {
+      CATEGORIES.forEach(c => fetchCategory(c.key, contentType));
+    } else {
+      fetchCategory(activeTab, contentType);
+    }
+  }, [activeTab, contentType, fetchCategory, loading]);
 
   const handleMovieClick = useCallback((movie) => {
     logWatch(movie.id, 0);
@@ -334,7 +401,7 @@ export default function Home() {
     />
   );
 
-  if (loading) return <CinemaLoader text="Fetching content..." />;
+  if (showLoader) return <CinemaLoader text="Fetching content..." exiting={loaderExiting} />;
 
   if (searchResults) return (
     <div className="pt-24 px-4 sm:px-8 min-h-screen animate-fadeIn">
@@ -368,7 +435,15 @@ export default function Home() {
   );
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-screen animate-fadeIn">
+      {/* Preference Quiz Overlay */}
+      {showQuiz && (
+        <PreferenceQuiz
+          onDone={handleQuizDone}
+          onSkip={() => setShowQuiz(false)}
+        />
+      )}
+
       {/* Hero Slider */}
       <HeroSlider movies={heroMovies} onPlay={handleMovieClick} onInfo={handleMovieClick} contentType={contentType} />
 
@@ -416,12 +491,48 @@ export default function Home() {
 
         {/* Recommendations */}
         {activeTab === 'all' && recommendations.length > 0 && (
-          <MovieRow
-            title="✨ Recommended For You"
-            movies={recommendations}
-            onMovieClick={handleMovieClick}
-            onSeeAll={() => handleSeeAll('recommended', '✨ Recommended For You')}
-          />
+          <div>
+            <div className="flex items-center justify-between px-4 sm:px-8 mb-1">
+              <span />
+              <button
+                onClick={() => setShowQuiz(true)}
+                className="flex items-center gap-1.5 text-xs text-gray-400 hover:text-netflix-red transition-colors py-1 px-3 rounded-full"
+                style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)' }}
+              >
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+                </svg>
+                Tune Taste
+              </button>
+            </div>
+            <MovieRow
+              title="✨ Recommended For You"
+              movies={recommendations}
+              onMovieClick={handleMovieClick}
+              onSeeAll={() => handleSeeAll('recommended', '✨ Recommended For You')}
+            />
+          </div>
+        )}
+        {activeTab === 'all' && recommendations.length === 0 && !loading && (
+          <div className="px-4 sm:px-8 py-6">
+            <button
+              onClick={() => setShowQuiz(true)}
+              className="flex items-center gap-3 w-full max-w-sm p-4 rounded-xl text-left transition-all duration-200 hover:scale-[1.02]"
+              style={{
+                background: 'linear-gradient(135deg, rgba(229,9,20,0.15) 0%, rgba(229,9,20,0.05) 100%)',
+                border: '1px dashed rgba(229,9,20,0.4)',
+              }}
+            >
+              <span className="text-2xl">🎯</span>
+              <div>
+                <p className="text-white font-semibold text-sm">Get personalized picks</p>
+                <p className="text-gray-400 text-xs mt-0.5">Tell us what you like → we'll recommend movies</p>
+              </div>
+              <svg className="w-4 h-4 text-netflix-red ml-auto flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+              </svg>
+            </button>
+          </div>
         )}
 
         {/* Category rows */}

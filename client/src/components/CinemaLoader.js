@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-export default function CinemaLoader({ text = 'Loading...' }) {
+export default function CinemaLoader({ text = 'Loading...', exiting = false }) {
   const [frame, setFrame] = useState(0);
 
   useEffect(() => {
@@ -9,7 +9,15 @@ export default function CinemaLoader({ text = 'Loading...' }) {
   }, []);
 
   return (
-    <div className="fixed inset-0 z-[99999] flex flex-col items-center justify-center bg-netflix-dark overflow-hidden">
+    <div
+      className="fixed inset-0 z-[99999] flex flex-col items-center justify-center bg-netflix-dark overflow-hidden"
+      style={{
+        transition: 'opacity 0.5s ease, transform 0.5s ease',
+        opacity: exiting ? 0 : 1,
+        transform: exiting ? 'scale(1.04)' : 'scale(1)',
+        pointerEvents: exiting ? 'none' : 'all',
+      }}
+    >
 
       {/* Film grain overlay */}
       <div className="absolute inset-0 opacity-[0.04] pointer-events-none"

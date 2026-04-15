@@ -12,6 +12,7 @@ def recommend(payload: RecommendRequest):
             history=[h.model_dump() for h in payload.history],
             ratings=[r.model_dump() for r in payload.ratings],
             preferred_genres=payload.preferred_genres,
+            movies=[m.model_dump() for m in payload.movies],
         )
         return result
     except Exception as e:

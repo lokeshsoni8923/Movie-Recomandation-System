@@ -2,11 +2,14 @@ const { query, run } = require('../config/db');
 
 const HistoryModel = {
   log({ userId, movieId, watchDurationPct }) {
-    const id = run(
+    run(
       'INSERT INTO viewing_history (user_id, movie_id, watch_duration_pct) VALUES (?,?,?)',
       [userId, movieId, watchDurationPct]
     );
-    return query('SELECT * FROM viewing_history WHERE id = ?', [id])[0];
+    return query(
+      'SELECT * FROM viewing_history WHERE user_id = ? AND movie_id = ? ORDER BY watched_at DESC LIMIT 1',
+      [userId, movieId]
+    )[0];
   },
 
   getByUser(userId, limit = 50) {

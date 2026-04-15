@@ -34,7 +34,7 @@ export const ratingService = {
 };
 
 export const recommendationService = {
-  get: () => api.get('/recommendations'),
+  get: () => api.get(`/recommendations?_t=${Date.now()}`),
 };
 
 export const adminService = {
